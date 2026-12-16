@@ -1,145 +1,69 @@
-# 📊 FolioSync — Investment Command Center
+# FolioSync
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-foliosync--production.up.railway.app-success?style=for-the-badge&logo=railway)](https://foliosync-production.up.railway.app)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11+-green?style=for-the-badge&logo=python)](https://python.org)
-[![React](https://img.shields.io/badge/react-19-blue?style=for-the-badge&logo=react)](https://react.dev)
+Upload your Zerodha / Groww holdings CSV or your CAMS / KFintech CAS statement and see
+where your money actually sits: weight and P&L per holding, how concentrated the
+portfolio is, exposure per fund house, and which of today's market headlines touch
+the things you own.
 
-A real-time investment intelligence dashboard that parses Indian portfolio statements (CAMS CAS PDFs, Groww/Zerodha CSVs) and delivers AI-powered macro analysis, IPO tracking, and advanced portfolio health insights.
+Live demo: https://foliosync-production.up.railway.app
 
-FolioSync bridges the gap between static portfolio trackers and dynamic market intelligence by mapping your specific holdings against live, up-to-the-minute global financial news via Groq's LLaMA 3.1 models and Anakin.io Wire APIs.
+## What it does
 
----
+**Parsing (`foliosync/parsers.py`).** CSVs from different brokers name their columns
+differently (`Qty.` vs `Quantity`, `Cur. val` vs `Current Value`), so columns are matched
+against a list of aliases and values are cleaned of `₹` and commas. CAS PDFs go through
+[casparser](https://github.com/codereverser/casparser); password-protected ones ask for
+the PAN. If casparser can't read a file, a regex pass over the extracted text picks up
+`Fund: … Units … NAV … Current Value … Invested` lines. Every parser returns the same
+`Portfolio` object, so nothing downstream cares where the data came from.
 
-## ✨ Features
+**Analytics (`foliosync/analytics.py`).** Totals and P&L, weights, top-1 and top-5 share,
+the Herfindahl-Hirschman index (sum of squared weights; under 1,500 is usually called
+diversified, over 2,500 concentrated) and *effective number of holdings* (10,000 / HHI).
+Mutual funds are also grouped by AMC, since five funds from one fund house are still one
+company's risk.
 
-| Feature | Description |
-|---------|-------------|
-| **PDF/CSV Ingestion** | Securely parse password-protected CAMS CAS PDFs and standard broker CSVs locally. |
-| **AI Macro Intelligence** | Groq LLaMA 3.1 analyzes live news explicitly against your specific portfolio holdings to generate actionable alerts. |
-| **Advanced Market Data** | Live dashboards for Market Breadth (Advances/Declines), 52-Week Breakouts, RBI Forex Reserves, and Corporate Announcements. |
-| **Real-time IPO Tracker** | Up-to-date IPO subscription data and upcoming listings powered by Anakin Wire APIs. |
+**News impact (`foliosync/insights.py`).** Today's headlines (Anakin Wire) and the largest
+holdings with their weights go to Llama 3.3 on Groq, which must answer in a fixed JSON
+schema: for each relevant headline, which holding, which direction, and why. The response
+is then checked: alerts naming a holding you don't own, or a headline number that wasn't
+in the list, are dropped, so the model can't invent news or holdings. It's told to describe
+exposure, not to predict prices or give buy/sell calls.
 
----
+**Market tab.** Nifty breadth, new 52-week highs and IPOs from Anakin Wire. Calls are
+polled with a timeout and cached for five minutes; if a feed is down the tab says so
+instead of showing placeholder data.
 
-## 🏗️ Architecture
-
-FolioSync uses a modern, decoupled architecture packaged into a single containerized deployment.
-
-```mermaid
-graph TD
-    UI[Frontend: React 19 + Vite + Tailwind] -->|REST API| API[Backend: FastAPI]
-    
-    API -->|Parse| CAS[casparser / pypdfium2]
-    API -->|Fetch News & Market Data| Anakin[Anakin.io Wire API]
-    API -->|Analyze Impact| Groq[Groq Cloud: LLaMA 3.1]
-    
-    Anakin -.->|News & Data| API
-    Groq -.->|Structured JSON Alerts| API
-```
-
----
-
-## 🚀 Getting Started
-
-You can access the live version of this app here: **[FolioSync Live Demo](https://foliosync-production.up.railway.app)**
-
-If you wish to run it locally or deploy your own instance, follow the steps below.
-
-### Prerequisites
-
-- Python 3.11+
-- Node.js 18+
-- [Anakin API Key](https://anakin.io) (For live market/IPO data)
-- [Groq API Key](https://console.groq.com) (For LLaMA 3.1 portfolio analysis)
-
-### Local Development Setup
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/yourusername/FolioSync.git
-   cd FolioSync
-   ```
-
-2. **Backend Setup:**
-   ```bash
-   cd backend
-   python -m venv venv
-   source venv/bin/activate        # On Windows: .\venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   
-   # Add your API keys
-   cp .env.example .env
-   # Edit .env and insert ANAKIN_API_KEY and GROQ_API_KEY
-   
-   # Start the FastAPI server
-   uvicorn app.main:app --port 8000 --reload
-   ```
-
-3. **Frontend Setup:**
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
-   Open **http://localhost:5173** in your browser.
-
----
-
-## 🐳 Docker / Production Deployment
-
-FolioSync includes a production-ready `Dockerfile` that builds the React frontend and mounts it statically inside the FastAPI backend. It is optimized for one-click deployment on platforms like [Railway](https://railway.app) or Render.
+## Run
 
 ```bash
-# Build the container
-docker build -t foliosync .
-
-# Run the container (Make sure to pass your API keys)
-docker run -p 8000:8000 \
-  -e ANAKIN_API_KEY=your_key \
-  -e GROQ_API_KEY=your_key \
-  foliosync
+pip install -r requirements.txt
+cp .env.example .env              # GROQ_API_KEY, ANAKIN_API_KEY (only needed for news and market tabs)
+streamlit run app.py              # click "Use sample portfolio" to try it without your own file
+pytest -q                         # 10 tests: CSV/CAS parsing, analytics, LLM output checks
 ```
 
-Go to `http://localhost:8000` to use the application.
+There's also a REST API over the same code: `uvicorn foliosync.api:app --port 8000`
+(`POST /api/portfolio`, `POST /api/news-impact`, `GET /api/market/{ipos|breadth|52w-highs|forex}`).
 
----
+Docker: `docker compose up --build`, then open http://localhost:8501.
 
-## 🔌 Anakin.io Wire Integrations
+## Privacy
 
-This project heavily relies on Anakin.io Wire APIs to fetch real-time Indian financial data.
+Uploaded files are parsed in memory and never written to disk except as a temporary file
+for casparser, which is deleted straight after. Only holding names and weights are sent to
+the LLM, not quantities, PAN or folio numbers.
 
-| Wire Action ID | Data Fetched |
-|----------------|--------------|
-| `mc_news` | Live Macro financial news headlines |
-| `mc_ipo` | IPO subscription and listing data |
-| `scr_company_documents` | Live Corporate Announcements & Filings |
-| `act_morningstar_in_fund_category_returns` | Mutual Fund Category Returns |
-| `nse_52week_highlow` | NSE 52-Week Breakouts |
-| `et_advance_decline` | Market Breadth (Advances vs Declines) |
-| `act_data_rbi_org_in_foreign_exchange_reserves` | RBI Forex Reserves Data |
+## Layout
 
----
-
-## 🤖 AI Analysis Deep Dive
-
-Instead of generic market advice, FolioSync provides **hyper-personalized intelligence**. 
-
-The backend feeds the Groq LLaMA 3.1 model a combination of:
-1. Your actual portfolio holdings (parsed from your CAS PDF/CSV)
-2. Live macro news fetched via Anakin.io
-
-The model then returns a structured JSON payload predicting the direct impact of current events on *your specific assets*. For example, if you hold IT stocks and the US Federal Reserve announces a rate cut, the AI will highlight those specific stocks as "Bullish" with a personalized explanation.
-
----
-
-## 🔒 Security & Privacy
-
-- **Local Parsing**: PDFs and CSVs are parsed locally in memory. Your financial documents are **never** saved to disk or uploaded to external servers.
-- **Secure API Management**: API keys are securely managed via `.env` files and Docker environment variables.
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+```
+app.py                 Streamlit UI
+foliosync/
+  parsers.py           CSV + CAS -> Portfolio
+  analytics.py         totals, weights, HHI, AMC exposure, movers
+  insights.py          headline -> holding impact via Groq, with output checks
+  market.py            Anakin Wire client (poll, timeout, cache)
+  api.py               FastAPI
+samples/               sample Zerodha export
+tests/
+```
